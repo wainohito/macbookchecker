@@ -1,0 +1,65 @@
+#!/bin/sh
+# MacBookChecker: takes Broadcom's wl Wi-Fi driver (broadcom-sta) out before
+# the computer sleeps, and loads it again when it wakes.
+#
+# With wl loaded, many Macs from about 2008 to 2015 (and PCs with the same
+# Broadcom chips) don't go to sleep, or wake straight away, or come back
+# without Wi-Fi. Without wl there is nothing of it left to refuse the sleep
+# or to wake the computer. NetworkManager has already taken the Wi-Fi down
+# by the time systemd-sleep runs this, and brings it up again afterwards.
+#
+# systemd-sleep runs it as
+#   macbookchecker-wl pre|post suspend|hibernate|hybrid-sleep|suspend-then-hibernate
+# It does nothing unless wl is loaded. WL_RELOAD=no in
+# /etc/default/macbookchecker turns it off. Its notes go to the journal
+# (journalctl -t macbookchecker).
+#
+# MACBOOKCHECKER_* are for tests.
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+defaults=${MACBOOKCHECKER_DEFAULTS:-/etc/default/macbookchecker}
+modules=${MACBOOKCHECKER_MODULES:-/proc/modules}
+state=${MACBOOKCHECKER_RUN:-/run/macbookchecker}/wl-unloaded
+modprobe=${MACBOOKCHECKER_MODPROBE:-modprobe}
+pause=${MACBOOKCHECKER_SLEEP:-sleep}
+log=${MACBOOKCHECKER_LOGGER:-logger -t macbookchecker}
+
+say() { $log "$*"; }
+
+WL_RELOAD=yes
+if [ -r "$defaults" ]; then
+	# shellcheck source=/dev/null
+	. "$defaults"
+fi
+
+case $1 in
+pre)
+	case $WL_RELOAD in
+	no | No | NO | 0 | false | off) exit 0 ;;
+	esac
+	grep -q '^wl ' "$modules" 2>/dev/null || exit 0
+	if $modprobe -r wl; then
+		mkdir -p "${state%/*}" && : > "$state"
+		say "took the wl Wi-Fi driver out before $2"
+	else
+		say "could not take the wl Wi-Fi driver out before $2; sleeping with it"
+	fi
+	;;
+post)
+	# Only when this took it out, whatever WL_RELOAD says now.
+	[ -e "$state" ] || exit 0
+	rm -f "$state"
+	if $modprobe wl; then
+		say "loaded the wl Wi-Fi driver again"
+		exit 0
+	fi
+	$pause 2
+	if $modprobe wl; then
+		say "loaded the wl Wi-Fi driver again (second try)"
+	else
+		say "could not load the wl Wi-Fi driver again: no Wi-Fi until \"sudo modprobe wl\" or a restart"
+		exit 1
+	fi
+	;;
+esac
+exit 0

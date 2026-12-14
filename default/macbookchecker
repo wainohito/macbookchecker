@@ -1,0 +1,7 @@
+# MacBookChecker の設定（/usr/share/doc/macbookchecker/README.md）
+#
+# WL_RELOAD
+#   yes: 眠る前に Broadcom の Wi-Fi ドライバ（wl、broadcom-sta）を外し、
+#        起きたら読み込み直す。wl を使っていない機械では何もしない。
+#   no:  何もしない（wl を外すとかえって具合が悪い機械のため）。
+WL_RELOAD=yes

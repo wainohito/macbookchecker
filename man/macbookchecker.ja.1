@@ -1,0 +1,51 @@
+.TH MACBOOKCHECKER 1 "2026年12月" "macbookchecker 0.1.0" "ユーザーコマンド"
+.SH 名前
+macbookchecker \- Intel の Mac が眠らない・眠ってすぐ起きる原因を調べる
+.SH 書式
+.B macbookchecker
+[\fB\-\-no\-save\fR] [\fB\-o\fR \fIファイル\fR]
+.SH 説明
+.B macbookchecker
+は、機種、Wi-Fi とグラフィックスのドライバ、眠りかたと回数、起こす元
+（/proc/acpi/wakeup）、ふたと logind の判断（Docked など）、スリープを
+抑えているもの、ZacOS 9 の省エネルギーの設定、眠りとふたの記録（今回と
+前回の起動）を集め、見立てを付けた報告を表示して、ホームフォルダに
+.I MacBookChecker-日時.txt
+として保存する。何も変更しない。システムのログも含めるには
+.B sudo
+を付けて実行する。
+.PP
+このパッケージは
+.I /usr/lib/systemd/system-sleep/macbookchecker-wl
+も入れる。Broadcom の Wi-Fi ドライバ
+.B wl
+（broadcom-sta）が読み込まれていれば、眠る前に外し、起きたら読み込み直す。
+切るには
+.I /etc/default/macbookchecker
+で
+.B WL_RELOAD=no
+にする。したことは
+.B "journalctl \-t macbookchecker"
+で見られる。
+.SH オプション
+.TP
+.B \-\-no\-save
+保存せず、表示だけする。
+.TP
+.BR \-o ", " \-\-output " \fIファイル\fR"
+その
+.I ファイル
+に保存する。
+.TP
+.BR \-h ", " \-\-help
+短い説明を出す。
+.TP
+.B \-\-version
+版を出す。
+.SH ファイル
+.TP
+.I /etc/default/macbookchecker
+.B WL_RELOAD=yes|no
+.TP
+.I /usr/share/doc/macbookchecker/README.md
+報告の読みかた。

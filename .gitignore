@@ -1,0 +1,5 @@
+debian/.debhelper/
+debian/macbookchecker/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp

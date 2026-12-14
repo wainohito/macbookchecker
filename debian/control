@@ -1,0 +1,26 @@
+Source: macbookchecker
+Section: admin
+Priority: optional
+Maintainer: wainohito <340108597+wainohito@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: macbookchecker
+Architecture: all
+Depends: ${misc:Depends}, systemd, kmod
+Recommends: pciutils
+Description: sleep checks and the Broadcom wl fix for Intel Macs
+ MacBookChecker helps Intel Macs (MacBook, MacBook Air, MacBook Pro, iMac
+ from about 2008 to 2015) running Debian or ZacOS 9 to sleep.
+ .
+ It unloads Broadcom's wl Wi-Fi driver (broadcom-sta) before the system
+ sleeps and loads it again on waking, since with wl loaded these Macs
+ often refuse to sleep, wake straight away or come back without Wi-Fi. It
+ does nothing on machines that don't use wl, and can be turned off in
+ /etc/default/macbookchecker.
+ .
+ The macbookchecker command reports why a Mac doesn't sleep or wakes
+ straight away: drivers, sleep states and failures, ACPI wake-up sources,
+ the lid and logind's view of it, inhibitors and the sleep and lid events
+ in the journal, with a summary of what they point to (in Japanese).

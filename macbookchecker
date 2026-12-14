@@ -1,0 +1,370 @@
+#!/bin/bash
+# MacBookChecker: why an Intel Mac running Debian (ZacOS 9) won't sleep, or
+# wakes straight away. It gathers the machine, its Wi-Fi and graphics
+# drivers, the kernel's sleep states and counts, the wake-up sources, the
+# lid and logind's view of it, what holds sleep off, ZacOS's Energy Saver
+# setting and the sleep and lid events in the log, says what they point
+# to, prints the report and saves it in the home folder to send on.
+#
+# Run it with sudo to include the system log. It changes nothing.
+#
+# MACBOOKCHECKER_SYSFS, _PROC, _DEFAULTS, _HOME and _NO_SYSTEM (don't ask
+# logind, the journal, dpkg or lspci) are for tests.
+
+set -u
+export LC_ALL=C.UTF-8
+
+VERSION=0.1.0
+sys=${MACBOOKCHECKER_SYSFS:-/sys}
+proc=${MACBOOKCHECKER_PROC:-/proc}
+defaults=${MACBOOKCHECKER_DEFAULTS:-/etc/default/macbookchecker}
+system=yes
+[ -n "${MACBOOKCHECKER_NO_SYSTEM:-}" ] && system=no
+quick=20 # seconds: a sleep shorter than this is "woke straight away"
+
+usage() {
+	cat <<'EOF'
+使いかた: macbookchecker [--no-save] [-o ファイル]
+
+Mac（Intel）が眠らない・眠ってすぐ起きる原因を調べ、見立てを付けた報告を
+表示して、ホームフォルダに MacBookChecker-日時.txt として保存します。
+何も変更しません。システムのログも含めるには sudo を付けて実行します。
+
+  sudo macbookchecker
+
+調べる前に、一度眠らせてみて（メニューの「スリープ」か、ふたを閉じる）、
+起きてから実行すると、そのときの記録が入ります。
+
+  --no-save        保存せず、表示だけする
+  -o, --output F   F に保存する
+  -h, --help       この説明
+  --version        版
+EOF
+}
+
+save=yes
+out=
+while [ $# -gt 0 ]; do
+	case $1 in
+	--no-save) save=no ;;
+	-o | --output)
+		[ $# -ge 2 ] || { echo "macbookchecker: $1 には保存先が要ります" >&2; exit 2; }
+		out=$2
+		shift
+		;;
+	-h | --help) usage; exit 0 ;;
+	--version) echo "macbookchecker $VERSION"; exit 0 ;;
+	*) echo "macbookchecker: 知らないオプションです: $1" >&2; usage >&2; exit 2 ;;
+	esac
+	shift
+done
+
+body=$(mktemp) || exit 1
+trap 'rm -f "$body"' EXIT
+exec 3>"$body"
+
+notes=()
+note() { notes+=("$*"); }
+p() { printf '%s\n' "$*" >&3; }
+section() { printf '\n== %s ==\n' "$1" >&3; }
+rd() { [ -r "$1" ] && sed 's/[[:space:]]*$//' "$1" 2>/dev/null; }
+have() { [ "$system" = yes ] && command -v "$1" >/dev/null 2>&1; }
+
+user=${SUDO_USER:-$(id -un)}
+home=${MACBOOKCHECKER_HOME:-$(getent passwd "$user" 2>/dev/null | cut -d: -f6)}
+home=${home:-$HOME}
+
+# ---- the machine ----------------------------------------------------------
+
+dmi=$sys/class/dmi/id
+vendor=$(rd "$dmi/sys_vendor")
+product=$(rd "$dmi/product_name")
+section "機械"
+p "メーカー: ${vendor:-不明}"
+p "機種: ${product:-不明} $(rd "$dmi/product_version")"
+p "ファームウェア: $(rd "$dmi/bios_version") ($(rd "$dmi/bios_date"))"
+case $vendor in
+Apple*) ;;
+*) note "Apple の機械ではありません（${vendor:-メーカー不明}）。調べる中身は同じです。" ;;
+esac
+
+section "システム"
+# shellcheck source=/dev/null
+p "OS: $( (. /etc/os-release 2>/dev/null && echo "${PRETTY_NAME:-}") )"
+p "カーネル: $(uname -r)"
+if have dpkg-query; then
+	p "ZacOS 9: $(dpkg-query -W -f='${Version}' zacos9 2>/dev/null || echo 入っていない)"
+fi
+p "MacBookChecker: $VERSION"
+p "起動オプション: $(rd "$proc/cmdline")"
+
+# ---- Wi-Fi and graphics ---------------------------------------------------
+
+section "ネットワークとグラフィックス"
+wifi_driver=
+for d in "$sys"/bus/pci/devices/*; do
+	[ -r "$d/class" ] || continue
+	class=$(rd "$d/class")
+	case $class in
+	0x02* | 0x03*) ;;
+	*) continue ;;
+	esac
+	drv=
+	[ -e "$d/driver" ] && drv=$(basename "$(readlink -f "$d/driver")")
+	slot=${d##*/}
+	name=
+	have lspci && name=$(lspci -s "$slot" 2>/dev/null | cut -d' ' -f2-)
+	id="$(rd "$d/vendor" | sed 's/^0x//'):$(rd "$d/device" | sed 's/^0x//')"
+	p "$slot [$id] ドライバ: ${drv:-なし}  $name"
+	case $class in
+	0x0280*) wifi_driver=${drv:-なし} ;;
+	esac
+done
+
+wl_loaded=no
+grep -q '^wl ' "$proc/modules" 2>/dev/null && wl_loaded=yes
+# shellcheck source=/dev/null
+WL_RELOAD=$( (WL_RELOAD=yes; [ -r "$defaults" ] && . "$defaults" >/dev/null 2>&1; echo "${WL_RELOAD:-yes}") )
+case $WL_RELOAD in
+no | No | NO | 0 | false | off) reload=no ;;
+*) reload=yes ;;
+esac
+sta=
+have dpkg-query && sta=$(dpkg-query -W -f='${Version}' broadcom-sta-dkms 2>/dev/null)
+p "Wi-Fi のドライバ: ${wifi_driver:-Wi-Fi が見つからない}"
+p "wl（broadcom-sta）: 読み込み ${wl_loaded}、broadcom-sta-dkms ${sta:-なし}"
+p "眠る前に wl を外す: $reload（$defaults の WL_RELOAD=$WL_RELOAD）"
+if [ "$wl_loaded" = yes ]; then
+	if [ "$reload" = yes ]; then
+		note "Wi-Fi は wl（broadcom-sta）で動いています。眠る前に外し、起きたら読み込み直す処理が働きます。"
+	else
+		note "Wi-Fi は wl（broadcom-sta）で動いていますが、眠る前に外す処理は切ってあります（WL_RELOAD=$WL_RELOAD）。"
+	fi
+fi
+
+# ---- sleep states and counts ----------------------------------------------
+
+section "眠りかたと回数"
+p "使える眠りかた (/sys/power/state): $(rd "$sys/power/state")"
+mem=$(rd "$sys/power/mem_sleep")
+p "mem_sleep: ${mem:-読めない}"
+case $mem in
+'' | *'[deep]'*) ;;
+*deep*) note "mem_sleep が deep（S3）ではなく ${mem} になっています。眠りの浅い s2idle は起きやすいので、起動オプション mem_sleep_default=deep を試せます。" ;;
+*)
+	case $vendor in
+	Apple*) note "この機械では deep（S3）が使えず、s2idle だけです（${mem}）。この年代の Mac なら S3 のはずなので、ファームウェアかカーネルを疑います。" ;;
+	*) note "この機械では deep（S3）が使えず、s2idle だけです（${mem}）。" ;;
+	esac
+	;;
+esac
+st=$sys/power/suspend_stats
+for f in success fail failed_freeze failed_prepare failed_suspend failed_suspend_late \
+	failed_suspend_noirq failed_resume failed_resume_early failed_resume_noirq \
+	last_failed_dev last_failed_errno last_failed_step; do
+	[ -r "$st/$f" ] && p "  $f: $(rd "$st/$f" | paste -sd' ' -)"
+done
+fail=$(rd "$st/fail")
+if [ "${fail:-0}" -gt 0 ] 2>/dev/null; then
+	dev=$(rd "$st/last_failed_dev" | head -1)
+	errno=$(rd "$st/last_failed_errno" | head -1)
+	step=$(rd "$st/last_failed_step" | head -1)
+	msg="起動してから、眠る準備に失敗したことが ${fail} 回あります（眠らないように見えます）。最後は"
+	[ -n "$dev" ] && msg="$msg 機器 ${dev}、"
+	msg="$msg 段階 ${step:-不明}、エラー ${errno:-不明}。"
+	if [ -z "$dev" ] && [ "$errno" = -16 ]; then
+		msg="$msg -16（EBUSY）は、眠る途中で起こす合図が来たときにも出ます。"
+	fi
+	note "$msg"
+fi
+irq=$(rd "$sys/power/pm_wakeup_irq")
+irq_name=
+if [ -n "$irq" ]; then
+	irq_name=$(grep -E "^ *$irq:" "$proc/interrupts" 2>/dev/null | sed -E 's/^ *[0-9]+: *([0-9]+ +)*//')
+	p "最後に起こした割り込み (pm_wakeup_irq): $irq $irq_name"
+fi
+
+# ---- wake-up sources ------------------------------------------------------
+
+section "起こす元 (/proc/acpi/wakeup)"
+enabled=
+if [ -r "$proc/acpi/wakeup" ]; then
+	cat "$proc/acpi/wakeup" >&3
+	enabled=$(awk 'NR > 1 && $3 ~ /^\*enabled/ { printf "%s ", $1 }' "$proc/acpi/wakeup")
+else
+	p "読めません"
+fi
+
+# ---- the lid and logind ---------------------------------------------------
+
+section "ふたと logind"
+lid_found=no
+for f in "$proc"/acpi/button/lid/*/state; do
+	[ -r "$f" ] || continue
+	lid_found=yes
+	p "ふた ($(basename "$(dirname "$f")")): $(awk '{ print $2 }' "$f")"
+done
+docked=
+if have busctl; then
+	for prop in LidClosed Docked OnExternalPower HandleLidSwitch HandleLidSwitchExternalPower \
+		HandleLidSwitchDocked HoldoffTimeoutUSec; do
+		if v=$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 \
+			org.freedesktop.login1.Manager "$prop" 2>/dev/null); then
+			v=$(printf '%s' "$v" | cut -d' ' -f2- | tr -d '"')
+			p "$prop: ${v:-（空：HandleLidSwitch と同じ）}"
+		else
+			v=
+			p "$prop: 読めない"
+		fi
+		case $prop in
+		Docked) docked=$v ;;
+		HandleLidSwitch)
+			[ -n "$v" ] && [ "$v" != suspend ] &&
+				note "logind の HandleLidSwitch が ${v} なので、ふたを閉じても眠りません。"
+			;;
+		esac
+	done
+fi
+connected=
+for c in "$sys"/class/drm/card*-*; do
+	[ -r "$c/status" ] || continue
+	s=$(rd "$c/status")
+	p "画面の端子 ${c##*/}: $s"
+	[ "$s" = connected ] && connected="$connected${c##*/} "
+done
+if [ "$docked" = true ]; then
+	note "logind は外部ディスプレイがつながっている（Docked）と見ています。この間はふたを閉じても眠りません（HandleLidSwitchDocked）。「connected」の端子: ${connected:-なし}。何もつないでいないなら、ドライバが使っていない端子をつながっていると報告しています。"
+fi
+case $vendor in
+Apple*) [ "$lid_found" = no ] && [ "$system" = yes ] && note "ふたの状態が読めません（/proc/acpi/button/lid がありません）。ふたを閉じても logind に伝わっていない可能性があります。" ;;
+esac
+
+# ---- what holds sleep off -------------------------------------------------
+
+section "スリープを抑えているもの"
+if have systemd-inhibit; then
+	systemd-inhibit --list --no-pager >&3 2>&1
+	blocks=$(systemd-inhibit --list --no-pager 2>/dev/null |
+		awk 'NR > 1 && $NF == "block" && /sleep|handle-lid-switch/ { printf "%s（%s） ", $1, $5 }')
+	[ -n "$blocks" ] && note "スリープかふたを止めている要求があります: ${blocks}"
+fi
+
+# ---- ZacOS 9's Energy Saver -----------------------------------------------
+
+conf=$home/.config/zacos9/desktop.conf
+if [ -r "$conf" ]; then
+	section "省エネルギー（ZacOS 9、$user）"
+	get() { sed -n "s/^$1=//p" "$conf" | tail -1; }
+	ss=$(get system-sleep)
+	p "システムのスリープ: ${ss:-0（既定）} 分（0 はしない）"
+	ds=$(get display-sleep)
+	p "ディスプレイのスリープ: ${ds:-10（既定）} 分"
+	rp=$(get require-password)
+	p "起こすときにパスワード: $([ "$rp" = 1 ] && echo 入 || echo 切)"
+	[ "${ss:-0}" = 0 ] && note "省エネルギーの「システムのスリープ」が「しない」なので、放っておいても眠りません。ふたとメニューの「スリープ」はこの設定に関係なく眠ります。"
+fi
+
+# ---- the log --------------------------------------------------------------
+
+events() {
+	journalctl -b "$1" -o short-unix --no-pager -q 2>/dev/null |
+		grep -E 'Performing sleep operation|System returned from sleep|Lid (closed|opened)|The system will (suspend|hibernate)|Operation .* finished|PM: |ACPI: PM:|failed to suspend|[Ww]akeup|macbookchecker|[^a-z]wl[^a-z]|brcm|b43|nouveau.*(suspend|resume)' |
+		grep -vE ' sudo\[|Registered nosave|Registering ACPI NVS|genpd:|Image not found' |
+		sed -E 's/^([0-9.]+) [^ ]+ /\1 /' | tail -n 300
+}
+readable() { # unix-time lines, made readable
+	[ -n "$1" ] || return 0
+	paste -d' ' \
+		<(printf '%s\n' "$1" | awk '{ split($1, t, "."); print "@" t[1] }' | date -f - '+%m-%d %H:%M:%S') \
+		<(printf '%s\n' "$1" | cut -d' ' -f2-)
+}
+all=
+if have journalctl; then
+	if [ "$(id -u)" != 0 ] && ! id -nG | grep -qwE 'adm|systemd-journal'; then
+		note "システムのログを読めませんでした。sudo macbookchecker で実行すると、眠りとふたの記録も入ります。"
+	fi
+	now=$(events 0)
+	before=$(events -1)
+	section "眠りとふたの記録（今回の起動）"
+	readable "$now" >&3
+	if [ -n "$before" ]; then
+		section "眠りとふたの記録（前回の起動）"
+		readable "$before" >&3
+	fi
+	all=$(printf '%s\n%s\n' "$before" "$now")
+fi
+
+if [ -n "$all" ]; then
+	read -r nsleep nquick nolid durs < <(printf '%s\n' "$all" | awk -v quick="$quick" '
+		/Performing sleep operation/ { start = $1; n++ }
+		/System returned from sleep operation/ && start {
+			d = $1 - start; durs = durs sprintf("%d,", d); if (d < quick) q++; start = 0 }
+		/Lid closed\./ { if (lid) nolid++; lid = $1 }
+		/The system will (suspend|hibernate)|Performing sleep operation/ { if (lid && $1 - lid < 15) lid = 0 }
+		/Lid opened\./ { if (lid) nolid++; lid = 0 }
+		END { if (lid) nolid++; sub(/,$/, "", durs); print n + 0, q + 0, nolid + 0, (durs == "" ? "-" : durs) }')
+	nsleep=${nsleep:-0} nquick=${nquick:-0} nolid=${nolid:-0}
+	sources=$(printf '%s\n' "$all" | sed -n 's/.*last active wakeup source: *//p' | sort | uniq -c |
+		awk '{ printf "%s（%d 回） ", $2, $1 }')
+	failed=$(printf '%s\n' "$all" | sed -nE -e 's/.*PM: Device ([^ ]+) failed to suspend.*/\1/p' \
+		-e 's/.* kernel: (.+): PM: failed to suspend.*/\1/p' | sort -u | paste -sd' ' -)
+	acpi_states=$(printf '%s\n' "$all" | sed -n 's/.*ACPI: PM: (supports \(.*\))/\1/p' | tail -1)
+	case $acpi_states in
+	'' | *S3*) ;;
+	*) note "ファームウェアが S3 を出していません（ACPI が対応するのは ${acpi_states}）。deep のスリープは使えません。" ;;
+	esac
+	pending=$(printf '%s\n' "$all" | grep -c 'Wakeup pending')
+	if [ "$nsleep" -gt 0 ]; then
+		note "記録では ${nsleep} 回眠り、眠っていた秒数は ${durs} 秒でした。"
+	fi
+	if [ "$nquick" -gt 0 ] || [ "$pending" -gt 0 ]; then
+		msg="眠ってすぐ起きています（${quick} 秒たたずに起きたのが ${nquick} 回、眠る途中で起こされたのが ${pending} 回）。"
+		[ -n "$sources" ] && msg="$msg 最後に働いた起こす元: ${sources}。"
+		[ -n "$irq" ] && msg="$msg 最後に起こした割り込み: $irq ${irq_name}。"
+		[ -n "$enabled" ] && msg="$msg 起こす元として有効なもの: ${enabled}。一つずつ切って試せます（echo 名前 | sudo tee /proc/acpi/wakeup、書くたびに入と切が入れ替わり、再起動で元に戻ります）。"
+		note "$msg"
+	fi
+	if [ -n "$failed" ]; then
+		note "眠る準備に失敗した機器（ログ）: ${failed}"
+	fi
+	if [ "$nolid" -gt 0 ]; then
+		note "ふたを閉じても眠らなかったことが ${nolid} 回あります。原因の候補: 外部ディスプレイありの判断（Docked）、ふたを止める要求、起動・復帰から 30 秒以内（logind はこの間ふたを見ません）。"
+	fi
+	if [ "$nsleep" -eq 0 ] && [ "$nolid" -eq 0 ] && [ "${fail:-0}" = 0 ]; then
+		note "記録に眠った跡がありません。一度眠らせてみて（メニューの「スリープ」か、ふたを閉じる）、起きてからもう一度実行してください。"
+	fi
+fi
+
+# ---- the report -----------------------------------------------------------
+
+exec 3>&-
+report() {
+	echo "MacBookChecker $VERSION の報告（$(date '+%Y-%m-%d %H:%M')）"
+	echo
+	echo "== 見立て =="
+	if [ ${#notes[@]} -eq 0 ]; then
+		echo "- 気になるところは見つかりませんでした。"
+	else
+		for n in "${notes[@]}"; do
+			echo "- $n"
+		done
+	fi
+	cat "$body"
+}
+
+if [ "$save" = no ]; then
+	report
+	exit 0
+fi
+[ -n "$out" ] || out=$home/MacBookChecker-$(date +%Y%m%d-%H%M%S).txt
+if report | tee "$out"; then
+	if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+		chown "$SUDO_USER:" "$out" 2>/dev/null
+	fi
+	echo
+	echo "保存しました: $out"
+	echo "送る前に中身を確かめてください（機種、ドライバ、ログの一部が入っています）。"
+else
+	echo "macbookchecker: $out に保存できませんでした" >&2
+	exit 1
+fi

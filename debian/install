@@ -1,0 +1,3 @@
+macbookchecker usr/bin
+macbookchecker-wl usr/lib/systemd/system-sleep
+default/macbookchecker etc/default

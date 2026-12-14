@@ -1,0 +1,9 @@
+macbookchecker (0.1.0) unstable; urgency=medium
+
+  * 最初の版。
+  * macbookchecker-wl：眠る前に Broadcom の wl ドライバを外し、起きたら
+    読み込み直す（wl を使っていなければ何もしない、WL_RELOAD=no で切れる）。
+  * macbookchecker：眠らない・眠ってすぐ起きる原因を調べ、見立てを付けた
+    報告をホームフォルダに保存する。
+
+ -- wainohito <340108597+wainohito@users.noreply.github.com>  Mon, 14 Dec 2026 18:00:00 +0900

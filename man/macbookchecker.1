@@ -1,0 +1,52 @@
+.TH MACBOOKCHECKER 1 "December 2026" "macbookchecker 0.1.0" "User Commands"
+.SH NAME
+macbookchecker \- find out why an Intel Mac won't sleep or wakes straight away
+.SH SYNOPSIS
+.B macbookchecker
+[\fB\-\-no\-save\fR] [\fB\-o\fR \fIfile\fR]
+.SH DESCRIPTION
+.B macbookchecker
+gathers the machine, its Wi-Fi and graphics drivers, the kernel's sleep
+states and counts, the ACPI wake-up sources, the lid and logind's view of
+it (Docked and the lid settings), sleep inhibitors, ZacOS 9's Energy Saver
+setting, and the sleep and lid events in the journal of this boot and the
+one before. It sums up what they point to, prints the report (in Japanese)
+and saves it in the home folder as
+.IR MacBookChecker-DATE.txt .
+It changes nothing. Run it with
+.B sudo
+to include the system journal.
+.PP
+The package also installs
+.IR /usr/lib/systemd/system-sleep/macbookchecker-wl ,
+which unloads Broadcom's
+.B wl
+Wi-Fi driver (broadcom-sta) before the system sleeps and loads it again on
+waking, when it is loaded. Set
+.B WL_RELOAD=no
+in
+.I /etc/default/macbookchecker
+to turn that off. Its notes are in
+.BR "journalctl \-t macbookchecker" .
+.SH OPTIONS
+.TP
+.B \-\-no\-save
+Print the report without saving it.
+.TP
+.BR \-o ", " \-\-output " \fIfile\fR"
+Save the report to
+.I file
+instead.
+.TP
+.BR \-h ", " \-\-help
+Show a short help (in Japanese).
+.TP
+.B \-\-version
+Show the version.
+.SH FILES
+.TP
+.I /etc/default/macbookchecker
+.B WL_RELOAD=yes|no
+.TP
+.I /usr/share/doc/macbookchecker/README.md
+How to read the report (in Japanese).
